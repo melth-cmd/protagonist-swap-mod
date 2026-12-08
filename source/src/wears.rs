@@ -72,10 +72,10 @@ const MOST_LOOKS: usize = 128;
 /// those places as well as of the lips, as the first reading of 2026-12-02 had it ("the
 /// chest's surface"), and the version the user chose then (test E) kept it.
 const VICKI_KEY: u64 = 0x6307_3d1e_e4a0_783a;
-const JESS_KEY: u64 = 0x5220_07f2_e2d2_e61d;
-/// TEST BRANCH ONLY: add this piece to Jess's look before dressing. Vicki's lipstick,
-/// filed as usual; `None` turns the experiment off.
-const TEST_ADD_PIECE: Option<(u32, u32)> = Some((0x4ddc_4266, 0x44e2_1c90));
+/// TEST BRANCH ONLY: Vicki look 0 with her model-specific piece replaced by Jess's.
+const TEST_LOOK: usize = 0;
+const TEST_DROP_PIECE: (u32, u32) = (0x222a_479c, 0x9dbb_fb97);
+const TEST_ADD_PIECE: (u32, u32) = (0x5ee7_70dc, 0x1e2f_0834);
 const BASE_SKIN_OFF: [u32; 4] = [0x5981_b546, 0x5445_1fcd, 0x11a1_bdcf, 0xb987_1841];
 
 const LUCIA_KEY: u64 = 0x6b13_b6b4_3f95_9856;
@@ -156,7 +156,7 @@ pub struct Lead {
     skin_made: AtomicBool,
     skin_stale: AtomicBool,
     skin_retry: AtomicUsize,
-    /// TEST BRANCH ONLY: composer state for the added-piece look (0: none yet); kept alive
+    /// TEST BRANCH ONLY: composer state for the test look (0: none yet); kept alive
     /// because the made look lives in it.
     test_state: AtomicUsize,
     /// What the every-frame hook last acted on: the character's key, the look, whether off.
@@ -458,31 +458,31 @@ impl Lead {
                 new
             }
         };
-        // TEST BRANCH ONLY: Vicki's lipstick on Jess.
-        if skin.is_none() && self.index == 0 && settings::character(self.index).key == JESS_KEY {
-            if let Some(add) = TEST_ADD_PIECE {
-                if let Some(pieces) = look_pieces(new.as_ptr() as u64) {
-                    if !pieces.contains(&add) {
-                        if let Some(made) = self.compose_added(&pieces, add, self.filed.load(Relaxed) as u32) {
-                            new = made;
-                            say(format_args!(
-                                "TEST: {} added {:08x}:{:08x} to {}'s look: {:02x?}",
-                                self.name,
-                                add.0,
-                                add.1,
-                                settings::character(self.index).name,
-                                &new[..12]
-                            ));
-                        } else {
-                            say(format_args!(
-                                "TEST: {} could not compose {:08x}:{:08x} into {}'s look",
-                                self.name,
-                                add.0,
-                                add.1,
-                                settings::character(self.index).name
-                            ));
-                        }
+        // TEST BRANCH ONLY: Vicki look 0 with her model-specific piece swapped for Jess's.
+        if skin.is_none() && self.index == 0 && settings::character(self.index).key == VICKI_KEY && index == TEST_LOOK {
+            if let Some(pieces) = look_pieces(new.as_ptr() as u64) {
+                if pieces.contains(&TEST_DROP_PIECE) && !pieces.contains(&TEST_ADD_PIECE) {
+                    let filtered: Pieces = pieces.iter().copied().filter(|p| *p != TEST_DROP_PIECE).collect();
+                    if let Some(made) = self.compose_added(&filtered, TEST_ADD_PIECE, self.filed.load(Relaxed) as u32) {
+                        new = made;
+                        say(format_args!(
+                            "TEST: {} swapped {:08x}:{:08x} -> {:08x}:{:08x} on {} look {index}: {:02x?}",
+                            self.name,
+                            TEST_DROP_PIECE.0,
+                            TEST_DROP_PIECE.1,
+                            TEST_ADD_PIECE.0,
+                            TEST_ADD_PIECE.1,
+                            settings::character(self.index).name,
+                            &new[..12]
+                        ));
+                    } else {
+                        say(format_args!("TEST: {} could not compose the Vicki/Jess core swap", self.name));
                     }
+                } else {
+                    say(format_args!(
+                        "TEST: {} look {index} does not hold {:08x}:{:08x} (or already holds the replacement)",
+                        self.name, TEST_DROP_PIECE.0, TEST_DROP_PIECE.1
+                    ));
                 }
             }
         }
