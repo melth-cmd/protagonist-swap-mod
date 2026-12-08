@@ -72,6 +72,10 @@ const MOST_LOOKS: usize = 128;
 /// those places as well as of the lips, as the first reading of 2026-12-02 had it ("the
 /// chest's surface"), and the version the user chose then (test E) kept it.
 const VICKI_KEY: u64 = 0x6307_3d1e_e4a0_783a;
+const JESS_KEY: u64 = 0x5220_07f2_e2d2_e61d;
+/// TEST BRANCH ONLY: add this piece to Jess's look before dressing. Vicki's lipstick,
+/// filed as usual; `None` turns the experiment off.
+const TEST_ADD_PIECE: Option<(u32, u32)> = Some((0x4ddc_4266, 0x44e2_1c90));
 const BASE_SKIN_OFF: [u32; 4] = [0x5981_b546, 0x5445_1fcd, 0x11a1_bdcf, 0xb987_1841];
 
 const LUCIA_KEY: u64 = 0x6b13_b6b4_3f95_9856;
@@ -152,6 +156,9 @@ pub struct Lead {
     skin_made: AtomicBool,
     skin_stale: AtomicBool,
     skin_retry: AtomicUsize,
+    /// TEST BRANCH ONLY: composer state for the added-piece look (0: none yet); kept alive
+    /// because the made look lives in it.
+    test_state: AtomicUsize,
     /// What the every-frame hook last acted on: the character's key, the look, whether off.
     seen: Mutex<Option<(u64, usize, bool)>>,
 }
@@ -183,6 +190,7 @@ impl Lead {
             skin_made: AtomicBool::new(false),
             skin_stale: AtomicBool::new(false),
             skin_retry: AtomicUsize::new(0),
+            test_state: AtomicUsize::new(0),
             seen: Mutex::new(None),
         }
     }
@@ -439,7 +447,7 @@ impl Lead {
         let asked = settings::look(self.index).min(count - 1 + extra_looks(self.index));
         let skin = if asked == count { self.base_skin(other.number, count, self.filed.load(Relaxed) as u32) } else { None };
         let index = if skin.is_some() { count } else { asked.min(count - 1) };
-        let new = match skin {
+        let mut new = match skin {
             Some(made) => made,
             None => {
                 let (new, under) = look_of(other.number, index);
@@ -450,6 +458,34 @@ impl Lead {
                 new
             }
         };
+        // TEST BRANCH ONLY: Vicki's lipstick on Jess.
+        if skin.is_none() && self.index == 0 && settings::character(self.index).key == JESS_KEY {
+            if let Some(add) = TEST_ADD_PIECE {
+                if let Some(pieces) = look_pieces(new.as_ptr() as u64) {
+                    if !pieces.contains(&add) {
+                        if let Some(made) = self.compose_added(&pieces, add, self.filed.load(Relaxed) as u32) {
+                            new = made;
+                            say(format_args!(
+                                "TEST: {} added {:08x}:{:08x} to {}'s look: {:02x?}",
+                                self.name,
+                                add.0,
+                                add.1,
+                                settings::character(self.index).name,
+                                &new[..12]
+                            ));
+                        } else {
+                            say(format_args!(
+                                "TEST: {} could not compose {:08x}:{:08x} into {}'s look",
+                                self.name,
+                                add.0,
+                                add.1,
+                                settings::character(self.index).name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         let look = self.look.load(Relaxed);
         // SAFETY: the 16 bytes of ours for this lead's look, written on the game's own thread.
         unsafe { std::ptr::copy_nonoverlapping(new.as_ptr(), look as *mut u8, 12) };
@@ -558,6 +594,48 @@ impl Lead {
         }
         self.skin_made.store(true, Relaxed);
         Some(out.0)
+    }
+
+    /// TEST BRANCH ONLY: compose `pieces` plus `add` into a look, filed as `filed`, and return
+    /// its 16 bytes. Mirrors the composer part of `base_skin`; the state is kept because the
+    /// made look lives in it.
+    fn compose_added(&self, pieces: &Pieces, add: (u32, u32), filed: u32) -> Option<[u8; 16]> {
+        let c = composer();
+        let mut out = Sixteen([0; 16]);
+        let (place, blocks) = (Sixteen([0; 16]), [[0u8; 32]; 2]);
+        let mut made = false;
+        // SAFETY: on the game's own thread, under the game's lock for its composer, with a state
+        // that is ours; the routines get the arguments the game's own composer gives them.
+        unsafe {
+            (c.lock)(c.the_lock);
+            let mut state = self.test_state.load(Relaxed) as u32;
+            if state == 0 {
+                let (mut fresh, mut reused) = (0u32, 0u8);
+                (c.alloc)(&mut fresh, &mut reused, 1);
+                if fresh != 0 && fresh != u32::MAX {
+                    state = fresh;
+                    self.test_state.store(state as usize, Relaxed);
+                }
+            }
+            if state != 0 {
+                (c.clear)(state);
+                for piece in pieces.iter().chain(std::iter::once(&add)) {
+                    let pair = [piece.0, piece.1];
+                    (c.add)(pair.as_ptr(), state, 0, 0);
+                }
+                let entry = (c.entry_of)(state) as usize;
+                if entry >= 0x1_0000 && mem::u32(entry + 4).is_some() {
+                    if mem::u32(entry + 4) == Some(0) {
+                        ((entry + 4) as *mut u32).write_unaligned(filed ^ 0x5a5a_0015);
+                    }
+                    (c.recompute)(entry as u64);
+                    (c.make)(out.0.as_mut_ptr(), entry as u64, 1, place.0.as_ptr(), blocks[0].as_ptr(), blocks[1].as_ptr());
+                    made = out.0[..8] != [0u8; 8];
+                }
+            }
+            (c.unlock)(c.the_lock);
+        }
+        made.then_some(out.0)
     }
 
     /// In a new session the base skin's look is gone with the session before: made again at
